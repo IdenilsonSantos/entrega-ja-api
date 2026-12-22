@@ -14,7 +14,8 @@ import { Role, User, UserStatus } from './modules/users/user.entity';
 /**
  * Aplica as migrations e, com o banco vazio, cria os dados de demonstração.
  * Roda antes de cada versão nova (é idempotente). Senha de todas as contas: 123456.
- * SEED_DEMO_HISTORY=true também gera duas semanas de pedidos entregues (relatórios).
+ * SEED_DEMO_HISTORY=true também gera 30 dias de pedidos entregues (relatórios e ganhos).
+ * `npm run seed:history` acrescenta esse histórico a um banco que já tem os dados de demonstração.
  */
 async function main() {
   await dataSource.initialize();
@@ -23,7 +24,8 @@ async function main() {
 
   const users = dataSource.getRepository(User);
   if (await users.count()) {
-    console.log('Banco já tem dados; seed de demonstração ignorado');
+    if (process.argv.includes('--history')) await historyForExisting();
+    else console.log('Banco já tem dados; seed de demonstração ignorado');
     return dataSource.destroy();
   }
 
@@ -119,27 +121,54 @@ async function main() {
   await dataSource.destroy();
 }
 
-/** Pedidos entregues nos últimos 14 dias, para gráficos e relatórios terem o que mostrar */
-async function history(stores: Store[], products: Record<string, Product[]>, customers: User[], couriers: User[]) {
+/** Histórico para um banco que já tem as contas e lojas de demonstração */
+async function historyForExisting() {
+  const users = dataSource.getRepository(User);
+  const stores = await dataSource.getRepository(Store).find({ where: { status: StoreStatus.ACTIVE }, order: { createdAt: 'ASC' } });
+  const products: Record<string, Product[]> = {};
+  for (const st of stores) products[st.id] = await dataSource.getRepository(Product).find({ where: { storeId: st.id } });
+  const customers = await users.find({ where: { role: Role.CUSTOMER } });
+  const couriers = await users.find({ where: { role: Role.COURIER }, order: { email: 'ASC' } });
+  const withMenu = stores.filter((st) => products[st.id].length);
+  if (!withMenu.length || !customers.length || !couriers.length) return console.log('Faltam lojas, clientes ou entregadores para o histórico');
+  const days = Number(process.argv.find((a) => a.startsWith('--days='))?.split('=')[1]) || 30;
+  await history(withMenu, products, customers, couriers, days);
+}
+
+/**
+ * Pedidos entregues nos últimos 30 dias, para gráficos e relatórios terem o que mostrar.
+ * Todo dia tem pedido em todas as lojas e para o primeiro entregador (inclusive hoje, nas horas que já passaram),
+ * para nenhum gráfico ou total de demonstração aparecer vazio.
+ */
+async function history(stores: Store[], products: Record<string, Product[]>, customers: User[], couriers: User[], days = 30) {
   const orders: Partial<Order>[] = [];
-  for (let d = 13; d >= 0; d--) {
-    const n = randomInt(6, 14);
-    for (let i = 0; i < n; i++) {
-      const store = stores[randomInt(0, stores.length)];
+  const now = Date.now();
+  const startOfToday = new Date(new Date().setHours(0, 0, 0, 0)).getTime();
+  const pick = <T,>(xs: T[]) => xs[randomInt(0, xs.length)];
+  for (let d = days - 1; d >= 0; d--) {
+    const dayStart = startOfToday - d * 86400_000;
+    // hoje: nas horas que já passaram (até meia hora atrás), para o pedido não ficar "no futuro"
+    const dayEnd = d === 0 ? now - 30 * 60_000 : dayStart + 23 * 3600_000;
+    const firstHour = d === 0 ? Math.max(dayStart, dayEnd - 6 * 3600_000) : dayStart + 10 * 3600_000;
+    if (dayEnd <= firstHour) continue;
+    // cada loja recebe pelo menos três pedidos no dia, com o volume variando de dia para dia
+    const plan = stores.flatMap((st) => Array.from({ length: randomInt(3, 7) }, () => st));
+    for (const [i, store] of plan.entries()) {
       const menu = products[store.id];
       const items: OrderItem[] = Array.from({ length: randomInt(1, 4) }, () => {
-        const p = menu[randomInt(0, menu.length)];
+        const p = pick(menu);
         const qty = randomInt(1, 3);
         return { productId: p.id, name: p.name, qty, unitCents: p.priceCents, options: [], totalCents: p.priceCents * qty };
       });
-      const subtotal = items.reduce((s, x) => s + x.totalCents, 0);
-      const created = new Date(Date.now() - d * 86400_000 - randomInt(1, 10) * 3600_000);
-      const at = (min: number) => new Date(created.getTime() + min * 60_000);
-      const lost = randomInt(0, 12) === 0;
+      const subtotal = items.reduce((sum, x) => sum + x.totalCents, 0);
+      const created = new Date(firstHour + randomInt(0, Math.max(1, Math.floor((dayEnd - firstHour) / 60_000))) * 60_000);
+      const at = (min: number) => new Date(Math.min(now - 60_000, created.getTime() + min * 60_000));
+      // os dois primeiros pedidos do dia nunca são perdidos e vão para o primeiro entregador (o da conta demo)
+      const lost = i > 1 && randomInt(0, 14) === 0;
       orders.push({
-        customerId: customers[randomInt(0, customers.length)].id,
+        customerId: pick(customers).id,
         storeId: store.id,
-        courierId: lost ? null : couriers[randomInt(0, couriers.length)].id,
+        courierId: lost ? null : i < 2 ? couriers[0].id : pick(couriers).id,
         status: lost ? OrderStatus.REJECTED : OrderStatus.DELIVERED,
         items,
         subtotalCents: subtotal,
@@ -147,11 +176,11 @@ async function history(stores: Store[], products: Record<string, Product[]>, cus
         totalCents: subtotal + store.deliveryFeeCents,
         courierFeeCents: 500 + randomInt(100, 600),
         platformFeeCents: Math.round(subtotal * 0.12),
-        paymentMethod: [PaymentMethod.PIX, PaymentMethod.CARD, PaymentMethod.CASH][randomInt(0, 3)],
+        paymentMethod: pick([PaymentMethod.PIX, PaymentMethod.CARD, PaymentMethod.CASH]),
         deliveryAddress: 'Rua Frei Caneca, 500',
         deliveryLat: -23.5551,
         deliveryLng: -46.6527,
-        distanceKm: 1.2,
+        distanceKm: Math.round((0.8 + randomInt(0, 30) / 10) * 10) / 10,
         deliveryCode: String(randomInt(0, 10000)).padStart(4, '0'),
         createdAt: created,
         ...(lost

@@ -8,6 +8,7 @@
     "start": "node dist/main.js",
     "dev": "ts-node-dev --respawn --transpile-only src/main.ts",
     "seed": "node dist/seed.js",
+    "seed:history": "node dist/seed.js --history",
     "migration:generate": "typeorm-ts-node-commonjs migration:generate -d src/infra/database/data-source.ts src/infra/database/migrations/$npm_config_name",
     "migration:run": "node dist/infra/database/migrate.js",
     "test:unit": "node --test \"test/unit/**/*.test.mjs\"",

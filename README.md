@@ -26,8 +26,17 @@ Sem Docker (Postgres e Redis locais):
 cp .env.example .env    # ajuste se precisar
 npm install
 npm run build
-SEED_DEMO_HISTORY=true npm run seed   # migrations + dados de demonstração
+SEED_DEMO_HISTORY=true npm run seed   # migrations + dados de demonstração (com 30 dias de pedidos)
 npm run dev                           # APP_ROLE=all: API e worker no mesmo processo
+```
+
+O histórico de demonstração tem pedidos entregues em todos os dias dos últimos 30, inclusive hoje,
+em todas as lojas e para o `entregador1@demo.com`: painel da loja, ganhos e visão geral do admin
+nunca aparecem vazios. Num banco que já tem os dados de demonstração:
+
+```bash
+npm run seed:history                 # acrescenta 30 dias de pedidos entregues
+npm run seed:history -- --days=1     # só hoje (para atualizar os totais do dia)
 ```
 
 Contas de demonstração (senha `123456`):
